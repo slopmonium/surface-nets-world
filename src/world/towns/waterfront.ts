@@ -7,19 +7,23 @@ import { riverDist, type TownRiver } from './river';
 export interface Quay {
   HE: EdgeTable;
   river: TownRiver;
-  /** Ground level at a column (cached per quay, since it is asked for every y). */
+  /** Ground level at a column. */
   groundAt: (x: number, z: number) => number;
+  /** Per column (asked for every y): the quay's top, or -Infinity off the quay. */
   top: Map<number, number>;
 }
 
 /** Quays: stone embankments along both banks inside the walls, capped with a coping course. */
 export function quayVox(q: Quay, x: number, y: number, z: number): number {
-  if (y < WATER - 6 || polyDist(q.HE, x, z) < -1.5) return 0;
-  const d = riverDist(q.river, x, z);
-  if (d < q.river.W - 1.4 || d > q.river.W + 0.4) return 0;
+  if (y < WATER - 6) return 0;
+  // Whether the column is on the quay, and its top, depend on (x, z) only: worked out once per column.
   const key = x * 131071 + z;
   let top = q.top.get(key);
-  if (top === undefined) q.top.set(key, top = Math.round(q.groundAt(x, z)));
+  if (top === undefined) {
+    const d = polyDist(q.HE, x, z) < -1.5 ? -Infinity : riverDist(q.river, x, z);
+    top = d < q.river.W - 1.4 || d > q.river.W + 0.4 ? -Infinity : Math.round(q.groundAt(x, z));
+    q.top.set(key, top);
+  }
   if (y > top) return 0;
   return y === top ? 2 : 20;
 }

@@ -34,17 +34,26 @@ function biomeCell(gx: number, gz: number): BiomeCell {
 
 const shared: BiomeWeights = { b1: 0, w1: 1, b2: 0, w2: 0 };
 const dB = new Float64Array(BIOME_COUNT);
+// The 3 x 3 cells round the last grid cell asked about (neighbouring points nearly always share it), and the last
+// point asked about (terrain colour and heights ask about the same point several times in a row).
+let blockGx = NaN, blockGz = NaN, lastX = NaN, lastZ = NaN;
+const block: BiomeCell[] = [];
 
 /**
  * The biome weights at a point. For speed this returns one shared object that the next call overwrites:
  * copy what you need out of it before calling anything that might look up another point.
  */
 export function biomeW(x: number, z: number): Readonly<BiomeWeights> {
+  if (x === lastX && z === lastZ) return shared;
   const qx = x + 240 * (vnoise(x / 700 + 31, z / 700 - 17) - 0.5), qz = z + 240 * (vnoise(x / 700 - 9, z / 700 + 23) - 0.5);
   const gx = Math.floor(qx / BG), gz = Math.floor(qz / BG);
+  if (gx !== blockGx || gz !== blockGz) {
+    blockGx = gx; blockGz = gz;
+    for (let i = -1, n = 0; i <= 1; i++) for (let j = -1; j <= 1; j++) block[n++] = biomeCell(gx + i, gz + j);
+  }
   dB.fill(Infinity);
-  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-    const c = biomeCell(gx + i, gz + j), d = Math.hypot(qx - c.x, qz - c.z);
+  for (let n = 0; n < 9; n++) {
+    const c = block[n], d = Math.hypot(qx - c.x, qz - c.z);
     if (d < dB[c.b]) dB[c.b] = d;
   }
   let b1 = 0, b2 = -1;
@@ -52,6 +61,7 @@ export function biomeW(x: number, z: number): Readonly<BiomeWeights> {
   for (let b = 0; b < BIOME_COUNT; b++) if (b !== b1 && (b2 < 0 || dB[b] < dB[b2])) b2 = b;
   const w1 = dB[b2] === Infinity ? 1 : 0.5 + 0.5 * smooth(0, 320, dB[b2] - dB[b1]);
   shared.b1 = b1; shared.w1 = w1; shared.b2 = b2 < 0 ? b1 : b2; shared.w2 = 1 - w1;
+  lastX = x; lastZ = z;
   return shared;
 }
 
@@ -62,8 +72,13 @@ export function biomeWeight(x: number, z: number, b: number): number {
 }
 
 // ---- Regions inside the temperate biome: moisture, open plains, forests ----
-export const moisture = (x: number, z: number): number => fbm2(x / 1300 + 21.1, z / 1300 - 4.2, 2);
-export const plainsRaw = (x: number, z: number): number => smooth(0.56, 0.67, fbm2(x / 1900 - 31.4, z / 1900 + 17.2, 2));
+/** `f`, remembering its last answer: callers often ask about the same point several times in a row. */
+function lastPoint(f: (x: number, z: number) => number): (x: number, z: number) => number {
+  let lx = NaN, lz = NaN, lv = 0;
+  return (x, z) => { if (x !== lx || z !== lz) { lv = f(x, z); lx = x; lz = z; } return lv; };
+}
+export const moisture = lastPoint((x, z) => fbm2(x / 1300 + 21.1, z / 1300 - 4.2, 2));
+export const plainsRaw = lastPoint((x, z) => smooth(0.56, 0.67, fbm2(x / 1900 - 31.4, z / 1900 + 17.2, 2)));
 export const plainsMask = (x: number, z: number): number => plainsRaw(x, z) * biomeWeight(x, z, Biome.Temperate);
 export const forestMask = (x: number, z: number): number =>
   smooth(0.47, 0.6, fbm2(x / 300 + 13.7, z / 300 + 1.9, 3) * 0.75 + moisture(x, z) * 0.35) * (1 - plainsMask(x, z));
