@@ -38,10 +38,10 @@ export class SurfaceNetsMesher {
     return n;
   }
 
-  /** Whether the density at a point in sample coordinates (nearest sample) is inside the surface. */
+  /** Whether the density at a point in sample coordinates (nearest sample) is well inside the surface. */
   private inside(dens: Int8Array, x: number, y: number, z: number): boolean {
     const i = Math.min(P - 1, Math.max(0, Math.round(x))), j = Math.min(P - 1, Math.max(0, Math.round(y))), k = Math.min(P - 1, Math.max(0, Math.round(z)));
-    return dens[P2 * k + P * j + i] < 0;
+    return dens[P2 * k + P * j + i] < -8;   // at least half a cell under the surface
   }
 
   /** Meshes the grid as chunk (cx, cy, cz) at level L, or null if nothing crosses. */
@@ -166,7 +166,12 @@ export class SurfaceNetsMesher {
       let depth = vg[v] < 16 ? 0 : Math.min(vc[v * 4 + 3] ? 0.75 : 2, 12 / step);
       // Where the solid is thinner than the skirt (island rims, overhangs) it would come out the far side as a
       // flap, so shorten it until its end lies inside the solid.
-      for (let t = 0; depth > 0 && t < 4 && !this.inside(dens, vx[o] - vn[o] * depth, vx[o + 1] - vn[o + 1] * depth, vx[o + 2] - vn[o + 2] * depth); t++) depth = t === 3 ? 0 : depth * 0.5;
+      for (let t = 0; depth > 0 && t < 4; t++) {
+        const d = depth, h = d * 0.5;
+        if (this.inside(dens, vx[o] - vn[o] * h, vx[o + 1] - vn[o + 1] * h, vx[o + 2] - vn[o + 2] * h) &&
+            this.inside(dens, vx[o] - vn[o] * d, vx[o + 1] - vn[o + 1] * d, vx[o + 2] - vn[o + 2] * d)) break;
+        depth = t === 3 ? 0 : d * 0.5;
+      }
       for (let a = 0; a < 3; a++) {
         pos[d + a] = Math.max(0, (vx[o + a] - vn[o + a] * depth + 4) * 512 + 0.5);
         nrm[d + a] = nrm[o + a];
