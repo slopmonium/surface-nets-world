@@ -27,6 +27,8 @@ export class SurfaceNetsMesher {
   /** Cell x and z of each vertex, to tell which border layer it is in. */
   private readonly vcx = new Uint8Array(NVMAX);
   private readonly vcz = new Uint8Array(NVMAX);
+  /** 1 for vertices on block faces (blocks are only in the density field at level 0). */
+  private readonly vblk = new Uint8Array(NVMAX);
   private readonly seamOf = new Int32Array(NVMAX).fill(-1);
   private readonly quads = new Uint16Array(3 * S * S * S * 4);
   private readonly skirtOf = new Int32Array(NVMAX + 1).fill(-1);
@@ -38,7 +40,7 @@ export class SurfaceNetsMesher {
   private faceVert(v: number, m: number, n: number): number {
     const { vx, vn, vc, vg, vb, vcx, vcz } = this;
     const a = v * 3, b = n * 3, B = blockColor(m);
-    vcx[n] = vcx[v]; vcz[n] = vcz[v];
+    vcx[n] = vcx[v]; vcz[n] = vcz[v]; this.vblk[n] = 1;
     vx[b] = vx[a]; vx[b + 1] = vx[a + 1]; vx[b + 2] = vx[a + 2];
     vn[b] = vn[a]; vn[b + 1] = vn[a + 1]; vn[b + 2] = vn[a + 2];
     vg[n] = vg[v]; vb[n] = 0;
@@ -75,7 +77,7 @@ export class SurfaceNetsMesher {
   /**
    * The open edges on each border of the chunk, directed as their quad runs them: 0 -x, 1 +x, 2 -z, 3 +z, and
    * 4 / 5 the -x / -z edges left once that low layer is hidden. Returns the vertices used (sample coordinates,
-   * normal, colour) and (side, a, b) triples.
+   * normal, colour, block flag) and (side, a, b) triples.
    */
   private seamEdges(nq: number): { v: Float32Array; e: Uint16Array } {
     const { quads, vcx, vcz, vx, vn, vc, seamOf } = this, last = C - 1;
@@ -91,23 +93,26 @@ export class SurfaceNetsMesher {
         for (let s = 0; s < 4; s++) {
           const a = quads[b + s], c = quads[b + ((s + 1) & 3)];
           if (!pred(a) || !pred(c)) continue;
+          // Net use per direction: interior edges cancel, border edges are left over once. This also holds for
+          // the non-manifold edges surface nets makes, used by three quads, which a plain count calls interior.
           const key = a < c ? a * 65536 + c : c * 65536 + a;
-          map.set(key, map.has(key) ? -1 : a * 65536 + c);
+          map.set(key, (map.get(key) || 0) + (a < c ? 1 : -1));
         }
       }
-      for (const d of map.values()) {
-        if (d < 0) continue;
-        const a = Math.floor(d / 65536), c = d - a * 65536;
+      for (const [key, net] of map) {
+        if (!net) continue;
+        const lo = Math.floor(key / 65536), hi = key - lo * 65536, a = net > 0 ? lo : hi, c = net > 0 ? hi : lo;
         for (const v of [a, c]) if (seamOf[v] < 0) { seamOf[v] = used.length; used.push(v); }
         edges.push(side, seamOf[a], seamOf[c]);
       }
     }
-    const out = new Float32Array(used.length * 10);
+    const out = new Float32Array(used.length * 11), vblk = this.vblk;
     for (let i = 0; i < used.length; i++) {
-      const v = used[i], o = i * 10;
+      const v = used[i], o = i * 11;
       out[o] = vx[v * 3]; out[o + 1] = vx[v * 3 + 1]; out[o + 2] = vx[v * 3 + 2];
       out[o + 3] = vn[v * 3]; out[o + 4] = vn[v * 3 + 1]; out[o + 5] = vn[v * 3 + 2];
       out[o + 6] = vc[v * 4]; out[o + 7] = vc[v * 4 + 1]; out[o + 8] = vc[v * 4 + 2]; out[o + 9] = vc[v * 4 + 3];
+      out[o + 10] = vblk[v];
       seamOf[v] = -1;
     }
     return { v: out, e: new Uint16Array(edges) };
@@ -172,7 +177,7 @@ export class SurfaceNetsMesher {
           }
           // Only the four side faces can border a different level; chunks stacked in a column never do.
           vb[nv] = (x === 0 || z === 0 || x === C - 1 || z === C - 1) ? 1 : 0;
-          this.vcx[nv] = x; this.vcz[nv] = z;
+          this.vcx[nv] = x; this.vcz[nv] = z; this.vblk[nv] = axes ? 1 : 0;
           ring[r] = nv++;
 
           if (x === 0 || y === 0 || z === 0) continue;

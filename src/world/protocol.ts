@@ -16,7 +16,7 @@ export interface ChunkMesh {
   verts: number;
   /** Index offsets of the quad groups [x-low only, neither, z-low only] (stitched seams), or null. */
   layers: Uint32Array | null;
-  /** Border vertices (x, y, z in samples, normal, rgba 0..255; 10 floats each) and open border edges (side, a, b). */
+  /** Border vertices (x, y, z in samples, normal, rgba 0..255, 1 on block faces; 11 floats each) and open border edges (side, a, b). */
   seamV: Float32Array | null;
   seamE: Uint16Array | null;
 }
