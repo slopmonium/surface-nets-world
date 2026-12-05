@@ -44,9 +44,9 @@ export class ColumnMeshFactory implements MeshFactory {
       m.position.set(cx * size - 5 * step, c.cy * size - 5 * step, cz * size - 5 * step);
       m.scale.setScalar(step / 512);
       this.place(m, c.mainCount, c.idx.length);
-      // For stitched seams: the quad groups, and the border edges with what turns their samples into world space.
+      // For stitched seams: the quad groups, and the open border edges (positions come from the mesh's own buffers).
       m.userData.layers = c.layers;
-      if (c.seamV && c.seamE) m.userData.seam = { v: c.seamV, e: c.seamE, ox: cx * size - step, oy: c.cy * size - step, oz: cz * size - step, step };
+      if (c.seam) m.userData.seam = c.seam;
       out.meshes.push(m);
       out.tris += c.idx.length / 3;
       out.skirtTris += (c.idx.length - c.mainCount) / 3;

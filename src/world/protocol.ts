@@ -16,9 +16,8 @@ export interface ChunkMesh {
   verts: number;
   /** Index offsets of the quad groups [x-low only, neither, z-low only] (stitched seams), or null. */
   layers: Uint32Array | null;
-  /** Border vertices (x, y, z in samples, normal, rgba 0..255, 1 on block faces; 11 floats each) and open border edges (side, a, b). */
-  seamV: Float32Array | null;
-  seamE: Uint16Array | null;
+  /** Open edges near the side faces, for stitched seams: (a, b, flags) triples (see SurfaceNetsMesher.seamEdges), or null. */
+  seam: Uint16Array | null;
 }
 
 /** Greedy-meshed blocks of a column, in blocks relative to (x0, 0, z0). */
@@ -57,7 +56,7 @@ export function transferables(r: ColumnResult): ArrayBuffer[] {
   for (const c of r.chunks) {
     tr.push(c.pos.buffer as ArrayBuffer, c.nrm.buffer as ArrayBuffer, c.col.buffer as ArrayBuffer, c.idx.buffer as ArrayBuffer);
     if (c.layers) tr.push(c.layers.buffer as ArrayBuffer);
-    if (c.seamV && c.seamE) tr.push(c.seamV.buffer as ArrayBuffer, c.seamE.buffer as ArrayBuffer);
+    if (c.seam) tr.push(c.seam.buffer as ArrayBuffer);
   }
   if (r.blocks) tr.push(r.blocks.pos.buffer as ArrayBuffer, r.blocks.nrm.buffer as ArrayBuffer, r.blocks.col.buffer as ArrayBuffer, r.blocks.idx.buffer as ArrayBuffer);
   if (r.props) tr.push(r.props.buffer as ArrayBuffer);

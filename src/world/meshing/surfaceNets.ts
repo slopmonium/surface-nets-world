@@ -17,7 +17,7 @@ const EA = [0, 2, 4, 6, 0, 1, 4, 5, 0, 1, 2, 3], EB = [1, 3, 5, 7, 2, 3, 6, 7, 4
 
 export class SurfaceNetsMesher {
   private readonly ring = new Int32Array(2 * CC);
-  private readonly vx = new Float32Array(NVMAX * 3);
+  private readonly vx = new Float64Array(NVMAX * 3);   // float64: the overlap layer shared by neighbouring chunks must quantize the same in both
   private readonly vn = new Float32Array(NVMAX * 3);
   private readonly vc = new Uint8Array(NVMAX * 4);
   /** 1 for vertices on the chunk's side faces (the only ones that can border another level). */
@@ -29,7 +29,6 @@ export class SurfaceNetsMesher {
   private readonly vcz = new Uint8Array(NVMAX);
   /** 1 for vertices on block faces (blocks are only in the density field at level 0). */
   private readonly vblk = new Uint8Array(NVMAX);
-  private readonly seamOf = new Int32Array(NVMAX).fill(-1);
   private readonly quads = new Uint16Array(3 * S * S * S * 4);
   private readonly skirtOf = new Int32Array(NVMAX + 1).fill(-1);
   private readonly cv = new Float32Array(8);
@@ -75,47 +74,53 @@ export class SurfaceNetsMesher {
   }
 
   /**
-   * The open edges on each border of the chunk, directed as their quad runs them: 0 -x, 1 +x, 2 -z, 3 +z, and
-   * 4 / 5 the -x / -z edges left once that low layer is hidden. Returns the vertices used (sample coordinates,
-   * normal, colour, block flag) and (side, a, b) triples.
+   * The chunk's open edges near its side faces, as (a, b, flags) triples of vertex indices into this chunk's own
+   * buffers, directed as their quad runs them. Which edges are open depends on which low layers are hidden, so
+   * `flags` holds: bits 0-3, the hiding combinations the edge is open in (none, -x, -z, both); bits 4-7, the
+   * side it runs along (-x, +x, -z, +z, by both ends lying in the outer layer, or the outer two on a low side);
+   * bit 8, a block face.
+   *
+   * Open means a net directed use: interior edges cancel, and so do the non-manifold edges surface nets makes,
+   * used by three quads, which a plain count would call interior even though the border runs through them.
    */
-  private seamEdges(nq: number): { v: Float32Array; e: Uint16Array } {
-    const { quads, vcx, vcz, vx, vn, vc, seamOf } = this, last = C - 1;
-    const preds: Array<(v: number) => boolean> = [
-      v => vcx[v] === 0, v => vcx[v] === last, v => vcz[v] === 0, v => vcz[v] === last, v => vcx[v] === 1, v => vcz[v] === 1];
-    const edges: number[] = [], used: number[] = [];
-    for (let side = 0; side < 6; side++) {
-      const pred = preds[side], map = new Map<number, number>();
-      for (let q = 0; q < nq; q++) {
-        const b = q * 4;
-        if (side === 4 && (vcx[quads[b]] === 0 || vcx[quads[b + 1]] === 0 || vcx[quads[b + 2]] === 0 || vcx[quads[b + 3]] === 0)) continue;
-        if (side === 5 && (vcz[quads[b]] === 0 || vcz[quads[b + 1]] === 0 || vcz[quads[b + 2]] === 0 || vcz[quads[b + 3]] === 0)) continue;
-        for (let s = 0; s < 4; s++) {
-          const a = quads[b + s], c = quads[b + ((s + 1) & 3)];
-          if (!pred(a) || !pred(c)) continue;
-          // Net use per direction: interior edges cancel, border edges are left over once. This also holds for
-          // the non-manifold edges surface nets makes, used by three quads, which a plain count calls interior.
-          const key = a < c ? a * 65536 + c : c * 65536 + a;
-          map.set(key, (map.get(key) || 0) + (a < c ? 1 : -1));
-        }
-      }
-      for (const [key, net] of map) {
-        if (!net) continue;
-        const lo = Math.floor(key / 65536), hi = key - lo * 65536, a = net > 0 ? lo : hi, c = net > 0 ? hi : lo;
-        for (const v of [a, c]) if (seamOf[v] < 0) { seamOf[v] = used.length; used.push(v); }
-        edges.push(side, seamOf[a], seamOf[c]);
+  private seamEdges(nq: number): Uint16Array {
+    const { quads, vcx, vcz, vblk } = this, last = C - 1;
+    const near = (v: number) => vcx[v] <= 2 || vcz[v] <= 2 || vcx[v] >= last - 1 || vcz[v] >= last - 1;
+    // Net use from the quads every combination draws, and from each group of low-layer quads.
+    const core = new Map<number, number>(), gx = new Map<number, number>(), gz = new Map<number, number>(), gxz = new Map<number, number>();
+    for (let q = 0; q < nq; q++) {
+      const b = q * 4;
+      let tx = false, tz = false;
+      for (let s = 0; s < 4; s++) { const v = quads[b + s]; if (vcx[v] === 0) tx = true; if (vcz[v] === 0) tz = true; }
+      const m = tx && tz ? gxz : tx ? gx : tz ? gz : core;
+      for (let s = 0; s < 4; s++) {
+        const a = quads[b + s], c = quads[b + ((s + 1) & 3)];
+        if (!near(a) || !near(c)) continue;
+        const key = a < c ? a * 65536 + c : c * 65536 + a;
+        m.set(key, (m.get(key) || 0) + (a < c ? 1 : -1));
       }
     }
-    const out = new Float32Array(used.length * 11), vblk = this.vblk;
-    for (let i = 0; i < used.length; i++) {
-      const v = used[i], o = i * 11;
-      out[o] = vx[v * 3]; out[o + 1] = vx[v * 3 + 1]; out[o + 2] = vx[v * 3 + 2];
-      out[o + 3] = vn[v * 3]; out[o + 4] = vn[v * 3 + 1]; out[o + 5] = vn[v * 3 + 2];
-      out[o + 6] = vc[v * 4]; out[o + 7] = vc[v * 4 + 1]; out[o + 8] = vc[v * 4 + 2]; out[o + 9] = vc[v * 4 + 3];
-      out[o + 10] = vblk[v];
-      seamOf[v] = -1;
+    const keys = new Set<number>([...core.keys(), ...gx.keys(), ...gz.keys(), ...gxz.keys()]);
+    const out: number[] = [];
+    for (const key of keys) {
+      const c0 = core.get(key) || 0, x = gx.get(key) || 0, z = gz.get(key) || 0, xz = gxz.get(key) || 0;
+      // Per combination: none draws all, -x hidden drops x and xz quads, -z hidden drops z and xz, both keep core.
+      const nets = [c0 + x + z + xz, c0 + z, c0 + x, c0];
+      const lo = Math.floor(key / 65536), hi = key - lo * 65536;
+      for (const dir of [1, -1]) {
+        let mask = 0;
+        for (let h = 0; h < 4; h++) if (nets[h] * dir > 0) mask |= 1 << h;
+        if (!mask) continue;
+        const a = dir > 0 ? lo : hi, c = dir > 0 ? hi : lo;
+        let side = 0;
+        if (vcx[a] <= 1 && vcx[c] <= 1) side |= 1;
+        if (vcx[a] === last && vcx[c] === last) side |= 2;
+        if (vcz[a] <= 1 && vcz[c] <= 1) side |= 4;
+        if (vcz[a] === last && vcz[c] === last) side |= 8;
+        out.push(a, c, mask | side << 4 | (vblk[a] || vblk[c] ? 256 : 0));
+      }
     }
-    return { v: out, e: new Uint16Array(edges) };
+    return new Uint16Array(out);
   }
 
   /** Meshes the grid as chunk (cx, cy, cz) at level L, or null if nothing crosses. */
@@ -203,13 +208,16 @@ export class SurfaceNetsMesher {
     const layers = seamOptions.export ? this.sortLayers(nq) : null;
     const seams = seamOptions.export ? this.seamEdges(nq) : null;
 
-    // Skirts: open edges only occur between border cells, so only those edges are counted.
+    // Skirts: open edges only occur between border cells, so only those edges are counted. An edge is open when its
+    // uses one way outnumber those the other way (a use of b->a cancels one of a->b), which also holds where three
+    // quads share an edge, as on a block's corner standing in terrain.
     const edges = new Map<number, number>();
     for (let q = 0; q < nq; q++) for (let s = 0; s < 4; s++) {
       const a = quads[q * 4 + s], b = quads[q * 4 + ((s + 1) & 3)];
-      if (!vb[a] || !vb[b]) continue;
-      const key = a < b ? a * 65536 + b : b * 65536 + a;
-      edges.set(key, edges.has(key) ? -1 : a * 65536 + b);
+      if (!vb[a] || !vb[b] || a === b) continue;
+      const back = b * 65536 + a, n = edges.get(back);
+      if (n) { if (n > 1) edges.set(back, n - 1); else edges.delete(back); continue; }
+      edges.set(a * 65536 + b, (edges.get(a * 65536 + b) || 0) + 1);
     }
     const skirtList: number[] = [];
     let ns = 0;
@@ -220,8 +228,7 @@ export class SurfaceNetsMesher {
       return skirtOf[v];
     };
     const skirtTris: number[] = [];
-    for (const dir of edges.values()) {
-      if (dir < 0) continue;
+    for (const dir of edges.keys()) {
       const a = Math.floor(dir / 65536), b = dir - a * 65536;
       const sa = skirtVert(a), sb = skirtVert(b);
       skirtTris.push(a, sa, sb, a, sb, b);
@@ -264,6 +271,6 @@ export class SurfaceNetsMesher {
       idx[o + 3] = quads[b]; idx[o + 4] = quads[b + 2]; idx[o + 5] = quads[b + 3];
     }
     idx.set(skirtTris, mainCount);
-    return { cy, pos, nrm, col, idx, mainCount, verts: NV, layers, seamV: seams ? seams.v : null, seamE: seams ? seams.e : null };
+    return { cy, pos, nrm, col, idx, mainCount, verts: NV, layers, seam: seams };
   }
 }
