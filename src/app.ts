@@ -21,10 +21,13 @@ import { ColumnCache } from './streaming/ColumnCache';
 import { Streamer } from './streaming/Streamer';
 import { Panel } from './ui/Panel';
 import { StatsPanel } from './ui/StatsPanel';
+import { decodeView, encodeView, round3, type ViewSnapshot } from './ui/viewCode';
 
 const S = World.S;
 const world = new World();
 const settings = { levels: 7, splitK: 1.25 };
+const opts = { sky: 'golden', skirts: true, wire: false, tint: false, bounds: false };
+const editLog: number[][] = [];
 const reduceMotion = !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ---- Renderer and scene ----
@@ -69,7 +72,7 @@ const rebuildBounds = () => bounds.rebuild([...streamer.drawn()].filter(r => r.m
 // ---- Camera rig, build tool and panel ----
 const walk = new WalkController(camera, renderer.domElement, world);
 const build = new BuildTool(scene, camera, renderer.domElement, world, () => streamer.pickable(), () => walk.walking && walk.mouseLocked,
-  (x, y, z, m) => { scheduler.broadcastEdit(x, y, z, m); streamer.invalidate(x, z); });
+  (x, y, z, m) => { editLog.push([x, y, z, m]); scheduler.broadcastEdit(x, y, z, m); streamer.invalidate(x, z); });
 const stats = new StatsPanel(S);
 
 const WALK_HINT = walk.isTouch ? 'Drag on the left to walk, on the right to look around' : 'WASD or arrows to walk · Shift to run · Space to jump · click to capture the mouse, Esc to free it';
@@ -92,7 +95,7 @@ function updateReach(): void {
 const panel = new Panel(stage, {
   speed: speed => rig.setSpeed(speed),
   walk: () => rig.toggleWalk(),
-  sky: name => applySky(U, name),
+  sky: name => { opts.sky = name; applySky(U, name); },
   travel: dest => {
     rig.exitWalk();
     const plan = planTravel(world, dest, camera.position.clone());
@@ -106,14 +109,68 @@ const panel = new Panel(stage, {
     if (tool !== 'look') rig.hold();
   },
   material: m => { build.material = m; },
-  tint: on => { U.uTintOn.value = on ? 1 : 0; },
-  skirts: on => streamer.setSkirts(on),
-  wireframe: on => materials.forEach(m => { m.wireframe = on; }),
-  bounds: on => { bounds.visible = on; if (on) rebuildBounds(); },
+  tint: on => { opts.tint = on; U.uTintOn.value = on ? 1 : 0; },
+  skirts: on => { opts.skirts = on; streamer.setSkirts(on); },
+  wireframe: on => { opts.wire = on; materials.forEach(m => { m.wireframe = on; }); },
+  bounds: on => { opts.bounds = on; bounds.visible = on; if (on) rebuildBounds(); },
   levels: n => { settings.levels = n; stats.buildLegend(n); updateReach(); },
   split: k => { settings.splitK = k; }
 });
 panel.showSpeed(rig.speed);
+
+// ---- Debug view: copy what the camera sees as one line, or apply a pasted one ----
+const ray = new THREE.Raycaster();
+function snapshot(): ViewSnapshot {
+  const cp = camera.position, dir = camera.getWorldDirection(new THREE.Vector3());
+  const t = rig.walking ? cp.clone().addScaledVector(dir, 30) : fly.target;
+  ray.setFromCamera(new THREE.Vector2(0, 0), camera);
+  ray.far = camera.far;
+  const hit = ray.intersectObjects(streamer.pickable(), false)[0];
+  let centre: ViewSnapshot['centre'] = null;
+  if (hit) {
+    const n = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : new THREE.Vector3();
+    let col: number[] = [];
+    for (const r of streamer.drawn()) if (r.meshes.includes(hit.object as THREE.Mesh)) { col = [r.L, r.cx, r.cz]; break; }
+    centre = { p: round3(hit.point), n: round3(n, 2), dist: +hit.distance.toFixed(1), col };
+  }
+  const cols = [...streamer.drawn()].filter(r => r.meshes.length).map(r => {
+    const s = S << r.L;
+    const d = Math.hypot(r.cx * s + s / 2 - cp.x, r.cz * s + s / 2 - cp.z);
+    return { d, c: [r.L, r.cx, r.cz, r.tris] };
+  }).sort((a, b) => a.d - b.d).slice(0, 12).map(o => o.c);
+  const q = camera.quaternion;
+  return {
+    cam: { pos: round3(cp), target: round3(t), quat: [q.x, q.y, q.z, q.w].map(n => +n.toFixed(5)), fov: camera.fov, near: camera.near, far: camera.far, aspect: +camera.aspect.toFixed(4) },
+    mode: rig.walking ? 'walk' : 'fly', speed: rig.walking ? null : rig.speed,
+    sky: opts.sky, levels: settings.levels, splitK: settings.splitK,
+    skirts: opts.skirts, wire: opts.wire, tint: opts.tint, bounds: opts.bounds,
+    viewport: [renderer.domElement.width, renderer.domElement.height],
+    edits: editLog.slice(), centre, cols,
+    perLevel: Array.from(streamer.view.perLevel).slice(0, settings.levels), tris: Math.round(streamer.view.tris), chunks: streamer.view.chunks
+  };
+}
+const viewNote = (t: string) => { document.getElementById('view-note')!.textContent = t; };
+document.getElementById('view-copy')!.addEventListener('click', async () => {
+  const text = encodeView(snapshot());
+  (document.getElementById('view-code') as HTMLTextAreaElement).value = text;
+  try { await navigator.clipboard.writeText(text); viewNote('Copied ' + text.length.toLocaleString() + ' characters. Paste them into the chat.'); }
+  catch { viewNote('Clipboard blocked: the text is in the box below, select it and copy.'); }
+});
+document.getElementById('view-apply')!.addEventListener('click', () => {
+  const v = decodeView((document.getElementById('view-code') as HTMLTextAreaElement).value);
+  if (!v) { viewNote('That is not a SNW1: view.'); return; }
+  // Settings first (via the panel's own inputs), then edits, then the camera.
+  const set = (id: string, val: boolean) => { const el = document.getElementById(id) as HTMLInputElement; if (el.checked !== val) el.click(); };
+  set('chk-skirts', v.skirts); set('chk-wire', v.wire); set('chk-tint', v.tint); set('chk-bounds', v.bounds);
+  document.getElementById('tod-' + v.sky)?.click();
+  for (const [id, val] of [['rng-levels', v.levels], ['rng-detail', v.splitK]] as const) {
+    const el = document.getElementById(id) as HTMLInputElement; el.value = String(val); el.dispatchEvent(new Event('input'));
+  }
+  for (const [x, y, z, m] of v.edits) { world.setBlock(x, y, z, m); editLog.push([x, y, z, m]); scheduler.broadcastEdit(x, y, z, m); streamer.invalidate(x, z); }
+  const [px, py, pz] = v.cam.pos, [tx, ty, tz] = v.cam.target;
+  rig.showFrom({ x: px, y: py, z: pz }, { x: tx, y: ty, z: tz });
+  viewNote('View applied.');
+});
 stats.buildLegend(settings.levels);
 updateReach();
 

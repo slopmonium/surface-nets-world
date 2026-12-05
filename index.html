@@ -91,6 +91,16 @@
     </div>
 
     <div class="group">
+      <span class="label">Debug view</span>
+      <div class="seg" role="group" aria-label="Debug view">
+        <button type="button" id="view-copy">Copy view</button>
+        <button type="button" id="view-apply">Apply pasted</button>
+      </div>
+      <textarea id="view-code" rows="3" spellcheck="false" placeholder="Paste a SNW1:… view here, then Apply"></textarea>
+      <p class="note" id="view-note">Copy view puts the camera, settings, edits and what is under the crosshair on the clipboard as one line. Send it to debug a mesh error.</p>
+    </div>
+
+    <div class="group">
       <span class="label">Columns drawn per level</span>
       <table class="legend" id="legend"></table>
     </div>

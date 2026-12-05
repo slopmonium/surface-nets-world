@@ -95,3 +95,5 @@ dl.stats dd { margin: 0; text-align: right; font-family: var(--font-mono); font-
   .panel { overflow: visible; }
 }
 body { margin: 0; }
+
+#view-code { width: 100%; box-sizing: border-box; font: 11px/1.3 ui-monospace, monospace; background: var(--code-bg); color: inherit; border: 1px solid var(--border, #8884); border-radius: 6px; padding: 6px; resize: vertical; }
