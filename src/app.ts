@@ -27,7 +27,7 @@ import { decodeView, encodeView, round3, type ViewSnapshot } from './ui/viewCode
 const S = World.S;
 const world = new World();
 const settings = { levels: 7, splitK: 1.25 };
-const opts = { sky: 'golden', skirts: true, wire: false, tint: false, bounds: false, stitch: false };
+const opts = { sky: 'golden', skirts: true, wire: false, tint: false, bounds: false, stitch: true };
 const editLog: number[][] = [];
 const reduceMotion = !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -65,6 +65,7 @@ const cache = new ColumnCache();
 const scheduler = new BuildScheduler(cache, world, () => new Worker(new URL('./streaming/meshWorker.ts', import.meta.url), { type: 'module' }));
 const meshFactory = new ColumnMeshFactory(scene, materials, S);
 const stitcher = new Stitcher(scene, materials, S, meshFactory);
+stitcher.setEnabled(opts.stitch, [], opts.skirts);   // stitched seams by default; skirts are the fallback
 const streamer = new Streamer(cache, settings, S, meshFactory, scheduler, {
   rebuildProps: r => props.rebuild(r),
   rebuildSmoke: r => particles.rebuildSmoke(r),

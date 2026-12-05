@@ -6,7 +6,7 @@ Smooth terrain and blocky buildings come out of the same mesher. Surface Nets pl
 
 ## What's in it
 
-- **Streaming clipmap LOD.** The world streams in as 32³-cell chunks meshed in background web workers. Each level of detail uses chunks twice as wide as the one before. Skirts hide the cracks between levels; alternatively, **Stitched seams** (in the Show panel) joins the two levels' borders with strips of triangles, so the surface is closed.
+- **Streaming clipmap LOD.** The world streams in as 32³-cell chunks meshed in background web workers. Each level of detail uses chunks twice as wide as the one before. Where two levels meet, strips of triangles join their borders so the surface stays closed (stitched seams); skirts that hide the cracks are the fallback, in the Show panel.
 - **Blocks at every distance.** Buildings live in a per-chunk bitmask. Distant levels downsample it in a way that keeps walls opaque and greedy-mesh the result, so a tower still reads as a tower a kilometre away.
 - **Six lands**, each with its own terrain, plants, landmark and haze:
   - temperate farmland and forest
