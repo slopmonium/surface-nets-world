@@ -44,6 +44,9 @@ export class ColumnMeshFactory implements MeshFactory {
       m.position.set(cx * size - 5 * step, c.cy * size - 5 * step, cz * size - 5 * step);
       m.scale.setScalar(step / 512);
       this.place(m, c.mainCount, c.idx.length);
+      // For stitched seams: the quad groups, and the border edges with what turns their samples into world space.
+      m.userData.layers = c.layers;
+      if (c.seamV && c.seamE) m.userData.seam = { v: c.seamV, e: c.seamE, ox: cx * size - step, oy: c.cy * size - step, oz: cz * size - step, step };
       out.meshes.push(m);
       out.tris += c.idx.length / 3;
       out.skirtTris += (c.idx.length - c.mainCount) / 3;
@@ -70,5 +73,15 @@ export class ColumnMeshFactory implements MeshFactory {
   /** Shows or hides the skirt triangles at the end of each chunk's index buffer. */
   setSkirts(meshes: readonly THREE.Mesh[], on: boolean): void {
     for (const m of meshes) m.geometry.setDrawRange(0, on ? m.userData.all : m.userData.main);
+  }
+
+  /** Stitched seams: no skirts, and the -x / -z cell layer hidden where a finer neighbour stitches to it. */
+  setLayers(meshes: readonly THREE.Mesh[], hideX: boolean, hideZ: boolean): void {
+    for (const m of meshes) {
+      const g = m.userData.layers as Uint32Array | null | undefined, main = m.userData.main as number;
+      if (!g) { m.geometry.setDrawRange(0, main); continue; }
+      const from = hideX ? g[1] : hideZ ? g[0] : 0, to = hideZ ? g[2] : main;
+      m.geometry.setDrawRange(from, Math.max(0, to - from));
+    }
   }
 }

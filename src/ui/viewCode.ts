@@ -10,6 +10,8 @@ export interface ViewSnapshot {
   sky: string;
   levels: number; splitK: number;
   skirts: boolean; wire: boolean; tint: boolean; bounds: boolean;
+  /** Stitched seams instead of skirts (absent in older views). */
+  stitch?: boolean;
   viewport: number[];
   edits: number[][];
   /** Where the screen-centre ray hits the drawn meshes: point, face normal and the column that was hit. */

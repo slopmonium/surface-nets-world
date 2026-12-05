@@ -14,6 +14,7 @@ import { Environment } from './render/environment';
 import { easeHaze } from './render/haze';
 import { ParticleLayers } from './render/ParticleLayers';
 import { PropLayer } from './render/props/PropLayer';
+import { Stitcher } from './render/Stitcher';
 import { createTerrainMaterials } from './render/terrainMaterials';
 import { applySky, createSharedUniforms } from './render/uniforms';
 import { BuildScheduler } from './streaming/BuildScheduler';
@@ -26,7 +27,7 @@ import { decodeView, encodeView, round3, type ViewSnapshot } from './ui/viewCode
 const S = World.S;
 const world = new World();
 const settings = { levels: 7, splitK: 1.25 };
-const opts = { sky: 'golden', skirts: true, wire: false, tint: false, bounds: false };
+const opts = { sky: 'golden', skirts: true, wire: false, tint: false, bounds: false, stitch: false };
 const editLog: number[][] = [];
 const reduceMotion = !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -62,7 +63,9 @@ resize();
 // ---- Streaming ----
 const cache = new ColumnCache();
 const scheduler = new BuildScheduler(cache, world, () => new Worker(new URL('./streaming/meshWorker.ts', import.meta.url), { type: 'module' }));
-const streamer = new Streamer(cache, settings, S, new ColumnMeshFactory(scene, materials, S), scheduler, {
+const meshFactory = new ColumnMeshFactory(scene, materials, S);
+const stitcher = new Stitcher(scene, materials, S, meshFactory);
+const streamer = new Streamer(cache, settings, S, meshFactory, scheduler, {
   rebuildProps: r => props.rebuild(r),
   rebuildSmoke: r => particles.rebuildSmoke(r),
   rebuildGlow: r => particles.rebuildGlow(r)
@@ -110,7 +113,8 @@ const panel = new Panel(stage, {
   },
   material: m => { build.material = m; },
   tint: on => { opts.tint = on; U.uTintOn.value = on ? 1 : 0; },
-  skirts: on => { opts.skirts = on; streamer.setSkirts(on); },
+  skirts: on => { opts.skirts = on; if (!stitcher.enabled) streamer.setSkirts(on); },
+  stitch: on => { opts.stitch = on; stitcher.setEnabled(on, cache.values(), opts.skirts); },
   wireframe: on => { opts.wire = on; materials.forEach(m => { m.wireframe = on; }); },
   bounds: on => { opts.bounds = on; bounds.visible = on; if (on) rebuildBounds(); },
   levels: n => { settings.levels = n; stats.buildLegend(n); updateReach(); },
@@ -143,7 +147,7 @@ function snapshot(): ViewSnapshot {
     cam: { pos: round3(cp), target: round3(t), quat: [q.x, q.y, q.z, q.w].map(n => +n.toFixed(5)), fov: camera.fov, near: camera.near, far: camera.far, aspect: +camera.aspect.toFixed(4) },
     mode: rig.walking ? 'walk' : 'fly', speed: rig.walking ? null : rig.speed,
     sky: opts.sky, levels: settings.levels, splitK: settings.splitK,
-    skirts: opts.skirts, wire: opts.wire, tint: opts.tint, bounds: opts.bounds,
+    skirts: opts.skirts, wire: opts.wire, tint: opts.tint, bounds: opts.bounds, stitch: opts.stitch,
     viewport: [renderer.domElement.width, renderer.domElement.height],
     edits: editLog.slice(), centre, cols,
     perLevel: Array.from(streamer.view.perLevel).slice(0, settings.levels), tris: Math.round(streamer.view.tris), chunks: streamer.view.chunks
@@ -161,7 +165,7 @@ document.getElementById('view-apply')!.addEventListener('click', () => {
   if (!v) { viewNote('That is not a SNW1: view.'); return; }
   // Settings first (via the panel's own inputs), then edits, then the camera.
   const set = (id: string, val: boolean) => { const el = document.getElementById(id) as HTMLInputElement; if (el.checked !== val) el.click(); };
-  set('chk-skirts', v.skirts); set('chk-wire', v.wire); set('chk-tint', v.tint); set('chk-bounds', v.bounds);
+  set('chk-skirts', v.skirts); set('chk-stitch', !!v.stitch); set('chk-wire', v.wire); set('chk-tint', v.tint); set('chk-bounds', v.bounds);
   document.getElementById('tod-' + v.sky)?.click();
   for (const [id, val] of [['rng-levels', v.levels], ['rng-detail', v.splitK]] as const) {
     const el = document.getElementById(id) as HTMLInputElement; el.value = String(val); el.dispatchEvent(new Event('input'));
@@ -185,6 +189,11 @@ renderer.domElement.addEventListener('pointerup', ev => {
   if (moved < 5 && build.tool !== 'look') build.edit(ev);
 });
 
+// ---- Debug hook for scripted measurements (dev server only) ----
+const debug = { onlyTerrain: false };
+const terrainMats = new Set<THREE.Material>(materials);
+if (import.meta.env.DEV) Object.assign(window, { __snw: { THREE, world, scene, camera, renderer, streamer, stitcher, cache, scheduler, settings, rig, debug, U } });
+
 // ---- Frame loop ----
 let last = performance.now(), statT = 0, frameAcc = 0, frameN = 0;
 
@@ -199,6 +208,8 @@ function loop(now: number): void {
   environment.follow(camera);
 
   streamer.update(camera.position);
+  stitcher.update([...streamer.drawn()]);
+  if (debug.onlyTerrain) for (const o of scene.children) o.visible = o.visible && terrainMats.has((o as THREE.Mesh).material as THREE.Material);
   if (bounds.visible && streamer.frame % 15 === 0) rebuildBounds();
   build.update(now);
 
@@ -210,7 +221,8 @@ function loop(now: number): void {
     stats.show({
       frameMs: 1000 * frameAcc / frameN, view: streamer.view, propsDrawn: props.drawn, cachedColumns: cache.size,
       workers: scheduler.workerCount, queued: streamer.queued, inFlight: scheduler.inFlight,
-      builtChunks: streamer.builtChunks, buildMs: streamer.buildMs, edits: build.edits
+      builtChunks: streamer.builtChunks, buildMs: streamer.buildMs, edits: build.edits,
+      stitch: stitcher.enabled ? { tris: stitcher.tris, ms: stitcher.lastMs } : null
     });
     frameAcc = 0; frameN = 0;
   }

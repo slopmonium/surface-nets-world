@@ -11,6 +11,8 @@ export interface Stats {
   queued: number; inFlight: number;
   builtChunks: number; buildMs: number;
   edits: number;
+  /** Stitched seams, or null when skirts are used. */
+  stitch: { tris: number; ms: number } | null;
 }
 
 const $ = (id: string) => document.getElementById(id);
@@ -48,6 +50,7 @@ export class StatsPanel {
     text('st-built', s.builtChunks.toLocaleString());
     text('st-bquads', v.blockQuads.toLocaleString());
     text('st-edits', s.edits.toLocaleString());
+    text('st-stitch', s.stitch ? `${s.stitch.tris.toLocaleString()} · ${s.stitch.ms.toFixed(2)} ms` : '–');
     for (let L = 0; L < this.levels; L++) text('lv-' + L, String(v.perLevel[L]));
   }
 }

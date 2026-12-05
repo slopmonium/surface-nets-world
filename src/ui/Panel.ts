@@ -11,6 +11,7 @@ export interface PanelHandlers {
   material(m: number): void;
   tint(on: boolean): void;
   skirts(on: boolean): void;
+  stitch(on: boolean): void;
   wireframe(on: boolean): void;
   bounds(on: boolean): void;
   levels(n: number): void;
@@ -51,6 +52,7 @@ export class Panel {
     const check = (id: string, fn: (on: boolean) => void) => $<HTMLInputElement>(id).addEventListener('change', e => fn((e.target as HTMLInputElement).checked));
     check('chk-tint', h.tint);
     check('chk-skirts', h.skirts);
+    check('chk-stitch', h.stitch);
     check('chk-wire', h.wireframe);
     check('chk-bounds', h.bounds);
     $<HTMLInputElement>('rng-levels').addEventListener('input', e => {

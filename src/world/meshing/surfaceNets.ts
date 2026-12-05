@@ -8,6 +8,9 @@ import type { ChunkMesh } from '../protocol';
 import type { DensityGrid } from './DensityGrid';
 import { terrainColor, type Shade } from './terrainColor';
 
+/** Whether chunks carry their open border edges and layer ranges, for stitched seams. Off only to benchmark. */
+export const seamOptions = { export: true };
+
 const NVMAX = 65000;      // vertex buffers leave room past the shared cell vertices for block faces
 const CORNER = [0, 1, P, P + 1, P2, P2 + 1, P2 + P, P2 + P + 1];
 const EA = [0, 2, 4, 6, 0, 1, 4, 5, 0, 1, 2, 3], EB = [1, 3, 5, 7, 2, 3, 6, 7, 4, 5, 6, 7], EAX = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2];
@@ -21,6 +24,10 @@ export class SurfaceNetsMesher {
   private readonly vb = new Uint8Array(NVMAX);
   /** Gradient strength: near zero on thin features, where the normal is just noise. */
   private readonly vg = new Float32Array(NVMAX);
+  /** Cell x and z of each vertex, to tell which border layer it is in. */
+  private readonly vcx = new Uint8Array(NVMAX);
+  private readonly vcz = new Uint8Array(NVMAX);
+  private readonly seamOf = new Int32Array(NVMAX).fill(-1);
   private readonly quads = new Uint16Array(3 * S * S * S * 4);
   private readonly skirtOf = new Int32Array(NVMAX + 1).fill(-1);
   private readonly cv = new Float32Array(8);
@@ -29,8 +36,9 @@ export class SurfaceNetsMesher {
 
   /** A block face's own copy of a cell vertex, coloured by that face's block. */
   private faceVert(v: number, m: number, n: number): number {
-    const { vx, vn, vc, vg, vb } = this;
+    const { vx, vn, vc, vg, vb, vcx, vcz } = this;
     const a = v * 3, b = n * 3, B = blockColor(m);
+    vcx[n] = vcx[v]; vcz[n] = vcz[v];
     vx[b] = vx[a]; vx[b + 1] = vx[a + 1]; vx[b + 2] = vx[a + 2];
     vn[b] = vn[a]; vn[b + 1] = vn[a + 1]; vn[b + 2] = vn[a + 2];
     vg[n] = vg[v]; vb[n] = 0;
@@ -42,6 +50,67 @@ export class SurfaceNetsMesher {
   private inside(dens: Int8Array, x: number, y: number, z: number): boolean {
     const i = Math.min(P - 1, Math.max(0, Math.round(x))), j = Math.min(P - 1, Math.max(0, Math.round(y))), k = Math.min(P - 1, Math.max(0, Math.round(z)));
     return dens[P2 * k + P * j + i] < -8;   // at least half a cell under the surface
+  }
+
+  /**
+   * Orders the quads [both low layers][x-low layer only][neither][z-low layer only], where a low layer is the
+   * cell layer that overlaps the neighbour on the -x or -z side. Any combination of hiding those two layers is
+   * then one contiguous draw range. Returns the index offsets where the last three groups start.
+   */
+  private sortLayers(nq: number): Uint32Array {
+    const { quads, vcx, vcz } = this;
+    const cat = new Uint8Array(nq), count = [0, 0, 0, 0];
+    for (let q = 0; q < nq; q++) {
+      let tx = false, tz = false;
+      for (let s = 0; s < 4; s++) { const v = quads[q * 4 + s]; if (vcx[v] === 0) tx = true; if (vcz[v] === 0) tz = true; }
+      const c = tx && tz ? 0 : tx ? 1 : tz ? 3 : 2;
+      cat[q] = c; count[c]++;
+    }
+    const start = [0, count[0], count[0] + count[1], count[0] + count[1] + count[2]], at = start.slice();
+    const copy = quads.slice(0, nq * 4);
+    for (let q = 0; q < nq; q++) { const o = at[cat[q]]++ * 4; for (let s = 0; s < 4; s++) quads[o + s] = copy[q * 4 + s]; }
+    return new Uint32Array([start[1] * 6, start[2] * 6, start[3] * 6]);
+  }
+
+  /**
+   * The open edges on each border of the chunk, directed as their quad runs them: 0 -x, 1 +x, 2 -z, 3 +z, and
+   * 4 / 5 the -x / -z edges left once that low layer is hidden. Returns the vertices used (sample coordinates,
+   * normal, colour) and (side, a, b) triples.
+   */
+  private seamEdges(nq: number): { v: Float32Array; e: Uint16Array } {
+    const { quads, vcx, vcz, vx, vn, vc, seamOf } = this, last = C - 1;
+    const preds: Array<(v: number) => boolean> = [
+      v => vcx[v] === 0, v => vcx[v] === last, v => vcz[v] === 0, v => vcz[v] === last, v => vcx[v] === 1, v => vcz[v] === 1];
+    const edges: number[] = [], used: number[] = [];
+    for (let side = 0; side < 6; side++) {
+      const pred = preds[side], map = new Map<number, number>();
+      for (let q = 0; q < nq; q++) {
+        const b = q * 4;
+        if (side === 4 && (vcx[quads[b]] === 0 || vcx[quads[b + 1]] === 0 || vcx[quads[b + 2]] === 0 || vcx[quads[b + 3]] === 0)) continue;
+        if (side === 5 && (vcz[quads[b]] === 0 || vcz[quads[b + 1]] === 0 || vcz[quads[b + 2]] === 0 || vcz[quads[b + 3]] === 0)) continue;
+        for (let s = 0; s < 4; s++) {
+          const a = quads[b + s], c = quads[b + ((s + 1) & 3)];
+          if (!pred(a) || !pred(c)) continue;
+          const key = a < c ? a * 65536 + c : c * 65536 + a;
+          map.set(key, map.has(key) ? -1 : a * 65536 + c);
+        }
+      }
+      for (const d of map.values()) {
+        if (d < 0) continue;
+        const a = Math.floor(d / 65536), c = d - a * 65536;
+        for (const v of [a, c]) if (seamOf[v] < 0) { seamOf[v] = used.length; used.push(v); }
+        edges.push(side, seamOf[a], seamOf[c]);
+      }
+    }
+    const out = new Float32Array(used.length * 10);
+    for (let i = 0; i < used.length; i++) {
+      const v = used[i], o = i * 10;
+      out[o] = vx[v * 3]; out[o + 1] = vx[v * 3 + 1]; out[o + 2] = vx[v * 3 + 2];
+      out[o + 3] = vn[v * 3]; out[o + 4] = vn[v * 3 + 1]; out[o + 5] = vn[v * 3 + 2];
+      out[o + 6] = vc[v * 4]; out[o + 7] = vc[v * 4 + 1]; out[o + 8] = vc[v * 4 + 2]; out[o + 9] = vc[v * 4 + 3];
+      seamOf[v] = -1;
+    }
+    return { v: out, e: new Uint16Array(edges) };
   }
 
   /** Meshes the grid as chunk (cx, cy, cz) at level L, or null if nothing crosses. */
@@ -103,6 +172,7 @@ export class SurfaceNetsMesher {
           }
           // Only the four side faces can border a different level; chunks stacked in a column never do.
           vb[nv] = (x === 0 || z === 0 || x === C - 1 || z === C - 1) ? 1 : 0;
+          this.vcx[nv] = x; this.vcz[nv] = z;
           ring[r] = nv++;
 
           if (x === 0 || y === 0 || z === 0) continue;
@@ -125,6 +195,8 @@ export class SurfaceNetsMesher {
       }
     }
     if (!nq) return null;
+    const layers = seamOptions.export ? this.sortLayers(nq) : null;
+    const seams = seamOptions.export ? this.seamEdges(nq) : null;
 
     // Skirts: open edges only occur between border cells, so only those edges are counted.
     const edges = new Map<number, number>();
@@ -187,6 +259,6 @@ export class SurfaceNetsMesher {
       idx[o + 3] = quads[b]; idx[o + 4] = quads[b + 2]; idx[o + 5] = quads[b + 3];
     }
     idx.set(skirtTris, mainCount);
-    return { cy, pos, nrm, col, idx, mainCount, verts: NV };
+    return { cy, pos, nrm, col, idx, mainCount, verts: NV, layers, seamV: seams ? seams.v : null, seamE: seams ? seams.e : null };
   }
 }

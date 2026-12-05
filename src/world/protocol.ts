@@ -14,6 +14,11 @@ export interface ChunkMesh {
   /** Indices before the skirt triangles start. */
   mainCount: number;
   verts: number;
+  /** Index offsets of the quad groups [x-low only, neither, z-low only] (stitched seams), or null. */
+  layers: Uint32Array | null;
+  /** Border vertices (x, y, z in samples, normal, rgba 0..255; 10 floats each) and open border edges (side, a, b). */
+  seamV: Float32Array | null;
+  seamE: Uint16Array | null;
 }
 
 /** Greedy-meshed blocks of a column, in blocks relative to (x0, 0, z0). */
@@ -49,7 +54,11 @@ export interface WorkerResponse extends ColumnResult { id: number; ms: number }
 /** The buffers of a result, for transferring it. */
 export function transferables(r: ColumnResult): ArrayBuffer[] {
   const tr: ArrayBuffer[] = [];
-  for (const c of r.chunks) tr.push(c.pos.buffer as ArrayBuffer, c.nrm.buffer as ArrayBuffer, c.col.buffer as ArrayBuffer, c.idx.buffer as ArrayBuffer);
+  for (const c of r.chunks) {
+    tr.push(c.pos.buffer as ArrayBuffer, c.nrm.buffer as ArrayBuffer, c.col.buffer as ArrayBuffer, c.idx.buffer as ArrayBuffer);
+    if (c.layers) tr.push(c.layers.buffer as ArrayBuffer);
+    if (c.seamV && c.seamE) tr.push(c.seamV.buffer as ArrayBuffer, c.seamE.buffer as ArrayBuffer);
+  }
   if (r.blocks) tr.push(r.blocks.pos.buffer as ArrayBuffer, r.blocks.nrm.buffer as ArrayBuffer, r.blocks.col.buffer as ArrayBuffer, r.blocks.idx.buffer as ArrayBuffer);
   if (r.props) tr.push(r.props.buffer as ArrayBuffer);
   if (r.smoke) tr.push(r.smoke.buffer as ArrayBuffer);
